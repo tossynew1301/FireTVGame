@@ -1,0 +1,306 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>孫たちのどうぶつクイズ</title>
+
+<style>
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background: linear-gradient(135deg,#19335e,#315e91);
+  color: white;
+  font-family: sans-serif;
+  text-align: center;
+
+  /* テレビ画面に合わせる */
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  align-items: center;
+
+  padding: 2vh 3vw;
+}
+
+h1 {
+  font-size: min(5vw, 6vh);
+  margin: 0;
+}
+
+#score {
+  font-size: min(3vw, 3.5vh);
+  color: #ffe477;
+}
+
+#question {
+  font-size: min(4vw, 5vh);
+  margin: 0;
+}
+
+#animals {
+  display: flex;
+  justify-content: center;
+  gap: 3vw;
+  width: 100%;
+  margin: 0;
+}
+
+.answer {
+  width: 27vw;
+  height: 28vh;
+  max-width: 230px;
+  max-height: 230px;
+  min-height: 0;
+
+  font-size: min(10vw, 13vh);
+  border: 5px solid white;
+  border-radius: 20px;
+  background: white;
+}
+
+.answer.selected {
+  border-color: #ffdb36;
+  background: #fff2b0;
+  transform: scale(1.03);
+}
+
+.answer:focus {
+  outline: 4px solid #ffdb36;
+  outline-offset: 3px;
+}
+
+#message {
+  font-size: min(3.5vw, 4.5vh);
+  min-height: 0;
+  margin: 0;
+}
+
+#help {
+  font-size: min(2.5vw, 3vh);
+  margin: 0;
+}
+</style>
+</head>
+
+<body>
+
+<h1>🐶 どうぶつクイズ 🐱</h1>
+
+<div id="score">せいかい：0 もん</div>
+
+<div id="question">どのどうぶつかな？</div>
+
+<div id="animals">
+  <button class="answer" aria-label="どうぶつ1">🐶</button>
+  <button class="answer" aria-label="どうぶつ2">🐱</button>
+  <button class="answer" aria-label="どうぶつ3">🐰</button>
+</div>
+
+<div id="message">リモコンで えらんでね！</div>
+
+<div id="help">
+  ◀ ▶ えらぶ　　決定ボタン：こたえる
+</div>
+
+<script>
+
+const animals = [
+  {name:"いぬ", emoji:"🐶"},
+  {name:"ねこ", emoji:"🐱"},
+  {name:"うさぎ", emoji:"🐰"},
+  {name:"ぞう", emoji:"🐘"},
+  {name:"らいおん", emoji:"🦁"},
+  {name:"さる", emoji:"🐵"},
+  {name:"くま", emoji:"🐻"},
+  {name:"きりん", emoji:"🦒"},
+  {name:"ぱんだ", emoji:"🐼"},
+  {name:"ぶた", emoji:"🐷"}
+];
+
+const buttons = [...document.querySelectorAll(".answer")];
+const question = document.getElementById("question");
+const message = document.getElementById("message");
+const scoreText = document.getElementById("score");
+
+let selected = 0;
+let correct = null;
+let score = 0;
+let answered = false;
+let audioContext = null;
+
+// 効果音の準備
+function playSound(isCorrect) {
+  try {
+    const AudioCtx =
+      window.AudioContext || window.webkitAudioContext;
+
+    if (!AudioCtx) return;
+
+    if (!audioContext) audioContext = new AudioCtx();
+
+    if (audioContext.state === "suspended") {
+      audioContext.resume();
+    }
+
+    const frequencies = isCorrect
+      ? [660, 880, 1100]
+      : [300, 220];
+
+    frequencies.forEach((freq, i) => {
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+
+      osc.frequency.value = freq;
+      osc.type = "sine";
+
+      const start = audioContext.currentTime + i * 0.15;
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.25, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(
+        0.001, start + 0.25
+      );
+
+      osc.start(start);
+      osc.stop(start + 0.27);
+    });
+  } catch (e) {
+    console.log("音声再生エラー", e);
+  }
+}
+
+// 選択状態を画面に反映
+function draw() {
+  buttons.forEach((b, i) => {
+    b.classList.toggle("selected", i === selected);
+  });
+
+  // 選択したボタンにフォーカスを設定
+  buttons[selected].focus();
+}
+
+// 問題をランダムに作成
+function newQuestion() {
+  answered = false;
+  selected = 0;
+
+  const choices = [...animals]
+    .sort(() => Math.random() - 0.5)
+    .slice(0, 3);
+
+  correct = choices[Math.floor(Math.random() * 3)];
+
+  question.textContent = correct.name + " は どれかな？";
+
+  choices.forEach((animal, i) => {
+    buttons[i].textContent = animal.emoji;
+    buttons[i].dataset.name = animal.name;
+    buttons[i].setAttribute("aria-label", animal.name);
+  });
+
+  message.textContent = "リモコンで えらんでね！";
+
+  draw();
+}
+
+// 回答処理
+function checkAnswer() {
+  if (answered) return;
+
+  answered = true;
+
+  if (buttons[selected].dataset.name === correct.name) {
+    score++;
+
+    message.textContent = "🎉 ピンポーン！せいかい！";
+    scoreText.textContent = "せいかい：" + score + " もん";
+
+    playSound(true);
+  } else {
+    message.textContent =
+      "😊 おしい！正解は " + correct.name + " だよ！";
+
+    playSound(false);
+  }
+}
+
+// ボタンのクリック処理
+buttons.forEach((b, i) => {
+  b.addEventListener("click", () => {
+    selected = i;
+
+    if (answered) {
+      newQuestion();
+    } else {
+      draw();
+      checkAnswer();
+    }
+  });
+});
+
+// Fire TVリモコンの操作
+document.addEventListener("keydown", function(e) {
+
+  const key = e.key;
+  const code = e.keyCode;
+
+  // 左右キー
+  if (key === "ArrowLeft" || code === 21) {
+    e.preventDefault();
+
+    if (!answered) {
+      selected = (selected + 2) % 3;
+      draw();
+    }
+    return;
+  }
+
+  if (key === "ArrowRight" || code === 22) {
+    e.preventDefault();
+
+    if (!answered) {
+      selected = (selected + 1) % 3;
+      draw();
+    }
+    return;
+  }
+
+  // 決定ボタン
+  if (
+    key === "Enter" ||
+    key === " " ||
+    code === 13 ||
+    code === 23
+  ) {
+    e.preventDefault();
+
+    if (answered) {
+      newQuestion();
+    } else {
+      buttons[selected].click();
+    }
+  }
+});
+
+// 最初の問題
+newQuestion();
+</script>
+
+</body>
+</html>
