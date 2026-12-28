@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>おじいちゃんとどうぶつ神経衰弱</title>
+<style>
+:root{font-family:system-ui,"Yu Gothic",sans-serif;color:#17324d;background:#f4f8ff}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:2vh 3vw;display:flex;flex-direction:column;align-items:center;gap:12px}
+h1{font-size:clamp(22px,4vw,42px);margin:4px;text-align:center}
+#status{font-size:clamp(16px,2.5vw,25px);font-weight:700;text-align:center}
+.panel{width:min(100%,900px);background:white;border-radius:18px;padding:14px;box-shadow:0 3px 14px #0001;text-align:center}
+input,button{font:inherit;font-size:clamp(16px,2vw,22px);padding:12px 16px;border-radius:12px;border:2px solid #9bb4d1}
+button{background:#1769aa;color:white;border:0;font-weight:700;cursor:pointer;margin:5px}
+button:focus,.card:focus,.card.sel{outline:5px solid #ffb300;outline-offset:3px}
+input{width:min(100%,280px);text-align:center;text-transform:uppercase}
+#board{width:min(100%,900px);display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(6px,1.5vw,14px)}
+.card{height:clamp(82px,18vh,150px);border:3px solid #9bb4d1;border-radius:16px;background:#2879b9;color:white;font-size:clamp(32px,7vw,70px);display:flex;align-items:center;justify-content:center}
+.card.open{background:#fff;color:#17324d;border-color:#f0b84a}
+.card.matched{background:#d9f4df;border-color:#5aa66b}
+.small{font-size:14px;color:#52677b}
+.hidden{display:none!important}
+@media(max-height:500px){body{gap:5px;padding:1vh 2vw}h1{font-size:22px}.card{height:19vh}}
+/* テレビなど横長の画面：情報を1行にまとめ、12枚が一度に見えるようにする */
+@media(min-width:700px) and (max-height:760px){
+ body{gap:8px;padding:8px 3vw}h1{font-size:24px;margin:0}#status{font-size:24px}
+ #gameInfo{display:flex;align-items:center;justify-content:space-around;gap:8px;padding:6px 14px}#gameInfo button{padding:8px 14px;margin:0;font-size:18px}
+ #board{gap:12px}.card{height:calc((100vh - 220px)/3);min-height:60px;font-size:clamp(32px,11vh,70px)}
+}
+</style>
+</head>
+<body>
+<h1>🐶 おじいちゃんとどうぶつ神経衰弱 🐼</h1>
+<div id="status">Firebaseに接続しています…</div>
+<section class="panel" id="lobby">
+  <div><button id="create">対戦ルームを作る</button></div>
+  <p>または、教えてもらった参加番号を入力してください</p>
+  <input id="roomCode" maxlength="8" inputmode="numeric" placeholder="参加番号（8桁の数字）" autocomplete="off">
+  <button id="join">参加する</button>
+  <div><button id="resume" class="hidden"></button></div>
+  <p id="message" class="small"></p>
+</section>
+<section class="panel hidden" id="gameInfo">
+  <div>参加番号：<strong id="codeLabel"></strong></div>
+  <div id="players"></div>
+  <div id="scores"></div>
+  <div id="turn"></div>
+  <button id="leave">ロビーに戻る</button>
+</section>
+<div id="board" class="hidden" aria-label="神経衰弱カード"></div>
+<p class="small">テレビではリモコンの左右・上下・決定でカードを選べます。いちばん上の段で「上」を押すと「ロビーに戻る」に移ります。</p>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyC1fuEbB51old5ihHiP_HHplcrfw6rR2ig",
+  authDomain: "grandpa-grandchild-game.firebaseapp.com",
+  databaseURL: "https://grandpa-grandchild-game-default-rtdb.asia-southeast1.firebasedatabase.app/",
+  projectId: "grandpa-grandchild-game",
+  storageBucket: "grandpa-grandchild-game.firebasestorage.app",
+  messagingSenderId: "1004293932324",
+  appId: "1:1004293932324:web:fe6408a1e3d9af87ec1fb1"
+};
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth(), db=firebase.database();
+const $=id=>document.getElementById(id);
+let uid=null, roomRef=null, roomData=null, mySlot=null, selected=0, busy=false, unsubscribe=null, closeTimer=null;
+const animals=["🐶","🐱","🐰","🐼","🦁","🐘"];
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};
+function makeCards(){return shuffle([...animals,...animals].map((emoji,i)=>({id:i,emoji,pair:emoji,open:false,matched:false})));}
+function say(s){$("status").textContent=s;}
+function msg(s){$("message").textContent=s;}
+function code(){const chars="0123456789";let s="";for(let i=0;i<8;i++)s+=chars[Math.floor(Math.random()*chars.length)];return s;}
+async function ensureAuth(){if(!auth.currentUser)await auth.signInAnonymously();uid=auth.currentUser.uid;}
+$("create").onclick=async()=>{
+ try{await ensureAuth();msg("ルームを作成しています…");
+  let c=code(),ref=db.ref("rooms/"+c);
+  const initial={host:uid,guest:null,createdAt:Date.now(),status:"waiting",turn:uid,scores:{host:0,guest:0},cards:makeCards(),opened:[],lastMoveAt:0};
+  const result=await ref.transaction(v=>v===null?initial:undefined);
+  if(!result.committed){msg("番号が重複しました。もう一度お試しください。");return;}
+  enterRoom(c,"host");
+ }catch(e){msg("作成できませんでした："+e.message);}
+};
+$("join").onclick=async()=>{
+ try{await ensureAuth();const c=$("roomCode").value.trim().toUpperCase();if(!/^\d{8}$/.test(c)){msg("8桁の数字を入力してください。");return;}
+  const ref=db.ref("rooms/"+c);let joined=false;
+  // 先に部屋の情報を読み込み、保持したまま参加する（空データの仮書き込みでルールに拒否されるのを防ぐ）
+  const keep=()=>{};ref.on("value",keep,()=>{});
+  try{
+  const first=await ref.once("value");
+  // すでにこの部屋の参加者なら、途中からそのまま入り直す
+  const cur=first.val();
+  if(cur&&(cur.host===uid||cur.guest===uid)){enterRoom(c,cur.host===uid?"host":"guest");return;}
+  if(first.exists()){
+  const result=await ref.transaction(v=>{if(v===null)return null;if(v.status!=="waiting"||v.guest)return;v.guest=uid;v.status="playing";return v;});
+  joined=result.committed&&result.snapshot.exists();
+  }
+  }finally{ref.off("value",keep);}
+  if(!joined){msg("部屋が見つからないか、すでに満員です。番号を確認してください。");return;}
+  enterRoom(c,"guest");
+ }catch(e){msg(/permission_denied/i.test(e.code+" "+e.message)?"部屋が見つからないか、すでに満員です。番号を確認してください。（permission_denied）":"参加できませんでした："+e.message);}
+};
+function saveRoom(c){try{c?localStorage.setItem("lastRoom",c):localStorage.removeItem("lastRoom");}catch(e){}showResume();}
+function lastRoom(){try{return localStorage.getItem("lastRoom")||"";}catch(e){return "";}}
+function showResume(){const c=lastRoom();$("resume").classList.toggle("hidden",!c);$("resume").textContent="前の部屋にもどる（"+c+"）";}
+$("resume").onclick=()=>{$("roomCode").value=lastRoom();$("join").click();};
+function enterRoom(c,slot){
+ roomRef=db.ref("rooms/"+c);mySlot=slot;selected=0;$("lobby").classList.add("hidden");$("gameInfo").classList.remove("hidden");$("board").classList.remove("hidden");$("codeLabel").textContent=c;
+ saveRoom(c);msg("");
+ if(document.activeElement)document.activeElement.blur();
+ unsubscribe=s=>{roomData=s.val();if(roomData){roomData.opened=roomData.opened||[];render();scheduleClose();}};
+ roomRef.on("value",unsubscribe,e=>say("通信エラー："+e.message));
+}
+function statusText(r){
+ const mine=r.turn===uid;
+ if(r.status==="finished")return r.scores.host===r.scores.guest?"引き分けです！":(r.scores.host>r.scores.guest?"おじいちゃんの勝ち！":"お孫さんの勝ち！");
+ if(r.status==="waiting")return "参加番号をお孫さんに伝えてください";
+ if(r.opened.length===2)return "ざんねん！ちがう絵でした";
+ if(r.opened.length===1)return mine?"もう1枚めくってね":"相手がカードを選んでいます";
+ if(r.lastMatch&&r.lastMatch===r.turn)return mine?"🎉 そろいました！もう一度めくってね":"相手がそろえました。相手がもう一度めくります";
+ return mine?"あなたの番です。カードを2枚選んでね":"相手がカードを選んでいます";
+}
+function render(){
+ const r=roomData;if(!r)return;
+ $("players").textContent=r.guest?"おじいちゃん・お孫さんが参加中":"お孫さんの参加を待っています";
+ $("scores").textContent=`おじいちゃん ${r.scores.host}組 ／ お孫さん ${r.scores.guest}組`;
+ $("turn").textContent=r.status==="finished"?"ゲーム終了！":r.status==="waiting"?"参加者を待っています":(r.turn===uid?"あなたの番です":"相手の番です");
+ say(statusText(r));
+ if(r.status==="finished"&&lastRoom())saveRoom("");
+ const onLeave=document.activeElement===$("leave");
+ // そろったカードの上に枠が残らないよう、次のめくれるカードへ移す
+ if(r.cards[selected]?.matched){
+  const n=r.cards.length;for(let k=1;k<n;k++){const j=(selected+k)%n;if(!r.cards[j].matched){selected=j;break;}}
+ }
+ const playable=r.status==="playing"&&r.turn===uid&&r.opened.length<2;
+ $("board").innerHTML="";
+ r.cards.forEach((card,i)=>{
+  const b=document.createElement("button");b.className="card"+(card.open?" open":"")+(card.matched?" matched":"");
+  b.textContent=(card.open||card.matched)?card.emoji:"❔";b.setAttribute("aria-label","カード "+(i+1));
+  // disabledにすると選択枠が消えるため、aria-disabledで示す（めくれるかどうかはflipで判定）
+  b.setAttribute("aria-disabled",String(!playable||!!card.matched||!!card.open));
+  b.onclick=()=>{selected=i;focusCard();flip(i);};$("board").appendChild(b);
+ });
+ if(r.status==="finished")$("leave").focus();
+ else if(!onLeave)focusCard();
+}
+function focusCard(){
+ const bs=$("board").querySelectorAll("button");
+ bs.forEach((b,i)=>b.classList.toggle("sel",i===selected));
+ if(bs[selected]){bs[selected].focus({preventScroll:true});bs[selected].scrollIntoView({block:"nearest"});}
+}
+function focusLeave(){$("board").querySelectorAll(".sel").forEach(b=>b.classList.remove("sel"));$("leave").focus();$("leave").scrollIntoView({block:"nearest"});}
+async function flip(i){
+ const ref=roomRef,r=roomData;
+ if(!ref||busy||!r||r.status!=="playing"||r.turn!==uid||r.opened.length>=2)return;
+ const c=r.cards[i];if(!c||c.matched||c.open)return;
+ busy=true;
+ try{
+  const cards=r.cards.map(x=>({...x}));cards[i].open=true;
+  const opened=[...r.opened,i],change={cards,opened,lastMoveAt:Date.now()};
+  if(opened.length===2){
+   const first=cards[opened[0]],second=cards[opened[1]];
+   if(first.pair===second.pair){
+    first.matched=second.matched=true;first.open=second.open=false;
+    change.opened=[];change.lastMatch=uid;
+    change.scores={...r.scores,[mySlot]:r.scores[mySlot]+1};
+    if(cards.every(x=>x.matched))change.status="finished";
+   }else{change.lastMatch=null;change.turn=mySlot==="host"?r.guest:r.host;}
+  }
+  await ref.update(change);
+ }catch(e){say("通信エラー："+e.message);}finally{busy=false;}
+}
+// ちがう絵の2枚を裏に戻す。めくった人が途中で抜けても止まらないよう、相手側も少し遅れて行う
+function scheduleClose(){
+ clearTimeout(closeTimer);
+ const r=roomData;if(!r||r.status!=="playing"||r.opened.length!==2)return;
+ const ref=roomRef,move=r.lastMoveAt;
+ closeTimer=setTimeout(async()=>{
+  const now=roomData;if(roomRef!==ref||!now||now.lastMoveAt!==move||now.opened.length!==2)return;
+  const cards=now.cards.map(x=>({...x}));now.opened.forEach(n=>cards[n].open=false);
+  try{await ref.update({cards,opened:[]});}catch(e){say("通信エラー："+e.message);}
+ },r.turn===uid?4000:1300);
+}
+$("leave").onclick=()=>{
+ clearTimeout(closeTimer);if(roomRef&&unsubscribe)roomRef.off("value",unsubscribe);
+ unsubscribe=null;roomRef=null;roomData=null;mySlot=null;
+ $("gameInfo").classList.add("hidden");$("board").classList.add("hidden");$("lobby").classList.remove("hidden");
+ say("対戦ルームに参加できます。");showResume();(lastRoom()?$("resume"):$("create")).focus();
+};
+document.addEventListener("keydown",e=>{
+ if($("board").classList.contains("hidden"))return;
+ const bs=$("board").querySelectorAll("button");if(!bs.length)return;
+ const right=e.key==="ArrowRight"||e.keyCode===22,left=e.key==="ArrowLeft"||e.keyCode===21,down=e.key==="ArrowDown"||e.keyCode===20,up=e.key==="ArrowUp"||e.keyCode===19;
+ const ok=e.key==="Enter"||e.key===" "||e.keyCode===23||e.keyCode===13;
+ if(!(right||left||down||up||ok))return;
+ e.preventDefault();
+ if(document.activeElement===$("leave")){
+  if(ok){if(!e.repeat)$("leave").click();}else if(down)focusCard();
+  return;
+ }
+ if(ok){if(!e.repeat)bs[selected]?.click();return;}
+ if(up&&selected<4){focusLeave();return;}
+ const last=bs.length-1;
+ if(right)selected=Math.min(last,selected+1);
+ else if(left)selected=Math.max(0,selected-1);
+ else if(down&&selected+4<=last)selected+=4;
+ else if(up)selected-=4;
+ focusCard();
+});
+showResume();
+ensureAuth().then(()=>say("接続しました。ルームを作るか、参加番号を入力してください。"))
+.catch(e=>say("Firebase認証エラー："+e.message));
+</script>
+</body>
+</html>
